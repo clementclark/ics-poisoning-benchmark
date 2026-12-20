@@ -1,6 +1,6 @@
 # Poisoning ICS Anomaly Detectors: a Benchmark
 
-Code for the paper *"Adaptive, Physics-Consistent Training-Data Poisoning of Anomaly Detectors for Industrial Control Systems"* (in preparation).
+Code for the paper *"Robust on One Plant, Vulnerable on Another: A Cross-Testbed Benchmark of Training-Data Poisoning in Industrial Control System Anomaly Detection"* (Computers & Security, under revision).
 
 Industrial control system (ICS) anomaly detectors learn "normal" behaviour from historian data. This repository measures how much an attacker who can append a small amount of data to that history can blind the detector to a planned attack. It also tests three cheap defences.
 
@@ -244,3 +244,27 @@ These are estimates, not measurements. Run a `--fast --seeds 1` pass first to ge
 ## License
 
 Code: MIT (see `LICENSE`). The datasets are **not** included and remain under their owners' terms.
+
+
+## Revision experiments (v1.1, December 2026)
+
+Added for the reviewers of Computers & Security. Old results stay valid: every new option
+defaults to the original protocol, and new runs go to new files `results/<dataset>_rev_*.csv`.
+
+| Script | What it answers |
+| --- | --- |
+| `08_revision.py --exp disjoint` | poison disjoint from scored rows (`source=split`), noise-jittered copies, contiguous replay (`replay_seg`) |
+| `08_revision.py --exp valpoison` | attacker also poisons the threshold (validation) window |
+| `08_revision.py --exp budget` | frog / heuristic attack with budget in proportion to event length; lambda ablation |
+| `08_revision.py --exp canary` | canary check: keep the previous model if detection of past attacks drops by 20% or more |
+| `09_subspace.py` | principal angles between clean and poisoned PCA subspaces vs number of target events |
+| `10_dataset_report.py` | rows per split, and a train-vs-validation drift rule for dropping channels (no test data) |
+| `12_causality_check.py` | scores never depend on future rows; label alignment after 10-s aggregation |
+| `13_cost.py` | training time, scoring time per sample, peak memory, hardware |
+| `14_env_report.py` | library versions, code version and dataset shapes, written to `results/environment.txt` |
+
+New detectors: `lstm_fc` (LSTM forecaster) and `usad` (USAD). New columns in every result row:
+`auc_pr_target`, `poison_dist_ratio`, per-event `target_detected` / `target_shares` / `target_ttd_s`,
+alarm-matched `row_recall_target_fa1/fa5` and `recall_target_fa1/fa5`, and `canary_rejected`.
+`01_prepare_data.py --out NAME` saves a variant (for example SWaT with the analysers kept) without
+overwriting the main file.

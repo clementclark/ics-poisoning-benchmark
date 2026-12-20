@@ -38,12 +38,16 @@ def _read_any(path: str) -> pd.DataFrame:
         if not any("normal" in str(c).lower() or "attack" in str(c).lower() for c in df.columns):
             df = pd.read_excel(path, header=1)
         return df
+    def ok(d):  # real header found: many columns and named (not "Unnamed: n")
+        named = sum(any(ch.isalpha() for ch in str(c)) and not str(c).startswith("Unnamed")
+                    for c in d.columns)  # WADI A2 has a row of numbers 0,1,2,... above the header
+        return d.shape[1] >= 5 and named > d.shape[1] // 2
     df = pd.read_csv(path, low_memory=False)
-    # WADI attack file in some versions has extra header lines
-    if df.shape[1] < 5:
+    # WADI attack file has extra lines above the real header in some versions
+    if not ok(df):
         for skip in range(1, 6):
             df = pd.read_csv(path, skiprows=skip, low_memory=False)
-            if df.shape[1] >= 5:
+            if ok(df):
                 break
     return df
 
@@ -279,10 +283,11 @@ def load_raw(name: str, downsample: int = 10, drop=()):
     return _finalise(train_df, test_df, y, period_s=period, downsample=downsample)
 
 
-def prepare(name: str, downsample: int = 10, drop=()) -> str:
+def prepare(name: str, downsample: int = 10, drop=(), out: str = "") -> str:
+    """out: name of the processed file (default: the dataset name), e.g. swat_ait for a variant."""
     os.makedirs(PROCESSED, exist_ok=True)
     d = load_raw(name, downsample, drop=drop) if name != "synthetic" else load_raw(name, downsample)
-    path = os.path.join(PROCESSED, f"{name}.npz")
+    path = os.path.join(PROCESSED, f"{out or name}.npz")
     np.savez_compressed(path, **d)
     return path
 

@@ -214,7 +214,132 @@ class LSTMAE(ResidualScorer):
         return self._aggregate(self._errors(X))
 
 
+class _LSTMForecastNet(nn.Module):
+    def __init__(self, d, h):
+        super().__init__()
+        self.lstm = nn.LSTM(d, h, num_layers=2, batch_first=True)
+        self.out = nn.Linear(h, d)
+
+    def forward(self, x):
+        y, _ = self.lstm(x)
+        return self.out(y[:, -1])
+
+
+class LSTMForecaster(ResidualScorer):
+    """Forecasting detector (revision): an LSTM predicts row t from the previous `window` rows;
+    the per-sensor squared prediction error is the residual, scored like the autoencoders."""
+
+    def __init__(self, seed=0, window=30, stride=5, epochs=15, batch=128, lr=1e-3, trim=0.0, hidden=64, **kw):
+        self.seed, self.w, self.stride = seed, window, stride
+        self.epochs, self.batch, self.lr, self.trim, self.hidden = epochs, batch, lr, trim, hidden
+
+    def _pairs(self, X, stride):
+        idx = np.arange(self.w, len(X), stride)
+        return np.stack([X[i - self.w:i] for i in idx]), X[idx], idx
+
+    def fit(self, X):
+        torch.manual_seed(self.seed)
+        dev = _device()
+        W, Y, _ = self._pairs(X, self.stride)
+        self.net = _LSTMForecastNet(X.shape[1], self.hidden).to(dev)
+        opt = torch.optim.Adam(self.net.parameters(), lr=self.lr)
+        Wt, Yt = torch.tensor(W, dtype=torch.float32), torch.tensor(Y, dtype=torch.float32)
+        g = torch.Generator().manual_seed(self.seed)
+        for _ in range(self.epochs):
+            perm = torch.randperm(len(Wt), generator=g)
+            for i in range(0, len(Wt), self.batch):
+                b = perm[i:i + self.batch]
+                xb, yb = Wt[b].to(dev), Yt[b].to(dev)
+                loss = _trimmed_mean(((self.net(xb) - yb) ** 2).mean(dim=1), self.trim)
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+        self._fit_norm(self._errors(X))
+        return self
+
+    @torch.no_grad()
+    def _errors(self, X):
+        dev = _device()
+        W, Y, idx = self._pairs(X, 1)
+        E = np.zeros((len(X), X.shape[1]))
+        for i in range(0, len(W), 2048):
+            xb = torch.tensor(W[i:i + 2048], dtype=torch.float32, device=dev)
+            yb = torch.tensor(Y[i:i + 2048], dtype=torch.float32, device=dev)
+            E[idx[i:i + 2048]] = ((self.net(xb) - yb) ** 2).cpu().numpy()
+        E[: self.w] = E[self.w]
+        return E
+
+    def score(self, X):
+        return self._aggregate(self._errors(X))
+
+
+class USAD(ResidualScorer):
+    """USAD (Audibert et al., 2020), revision: one encoder, two decoders trained adversarially
+    on flattened windows. Score = a*|x - AE1(x)|^2 + b*|x - AE2(AE1(x))|^2 per sensor, averaged
+    over the window and given to its last row (a = b = 0.5)."""
+
+    def __init__(self, seed=0, window=10, stride=5, epochs=30, batch=256, lr=1e-3, trim=0.0, latent=None,
+                 alpha=0.5, beta=0.5, **kw):
+        self.seed, self.w, self.stride, self.epochs, self.batch, self.lr = seed, window, stride, epochs, batch, lr
+        self.trim, self.latent, self.alpha, self.beta = trim, latent, alpha, beta
+
+    def _windows(self, X, stride):
+        idx = np.arange(0, len(X) - self.w + 1, stride)
+        return np.stack([X[i:i + self.w].ravel() for i in idx]), idx
+
+    def fit(self, X):
+        torch.manual_seed(self.seed)
+        dev = _device()
+        self.d = X.shape[1]
+        n = self.w * self.d
+        z = self.latent or max(8, n // 8)
+        enc = lambda: nn.Sequential(nn.Linear(n, n // 2), nn.ReLU(), nn.Linear(n // 2, n // 4), nn.ReLU(),
+                                    nn.Linear(n // 4, z), nn.ReLU())
+        dec = lambda: nn.Sequential(nn.Linear(z, n // 4), nn.ReLU(), nn.Linear(n // 4, n // 2), nn.ReLU(),
+                                    nn.Linear(n // 2, n), nn.Sigmoid())
+        self.E, self.D1, self.D2 = enc().to(dev), dec().to(dev), dec().to(dev)
+        o1 = torch.optim.Adam(list(self.E.parameters()) + list(self.D1.parameters()), lr=self.lr)
+        o2 = torch.optim.Adam(list(self.E.parameters()) + list(self.D2.parameters()), lr=self.lr)
+        W, _ = self._windows(np.clip(X, 0, 1), self.stride)
+        Wt = torch.tensor(W, dtype=torch.float32)
+        g = torch.Generator().manual_seed(self.seed)
+        for ep in range(1, self.epochs + 1):
+            perm = torch.randperm(len(Wt), generator=g)
+            for i in range(0, len(Wt), self.batch):
+                xb = Wt[perm[i:i + self.batch]].to(dev)
+                zb = self.E(xb)
+                w1, w2 = self.D1(zb), self.D2(zb)
+                w3 = self.D2(self.E(w1))
+                l1 = _trimmed_mean((1 / ep) * ((xb - w1) ** 2).mean(1) + (1 - 1 / ep) * ((xb - w3) ** 2).mean(1), self.trim)
+                o1.zero_grad(); l1.backward(); o1.step()
+                zb = self.E(xb)
+                w1, w2 = self.D1(zb), self.D2(zb)
+                w3 = self.D2(self.E(w1))
+                l2 = _trimmed_mean((1 / ep) * ((xb - w2) ** 2).mean(1) - (1 - 1 / ep) * ((xb - w3) ** 2).mean(1), self.trim)
+                o2.zero_grad(); l2.backward(); o2.step()
+        self._fit_norm(self._errors(X))
+        return self
+
+    @torch.no_grad()
+    def _errors(self, X):
+        dev = _device()
+        W, idx = self._windows(np.clip(X, 0, 1), 1)
+        E = np.zeros((len(X), X.shape[1]))
+        for i in range(0, len(W), 4096):
+            xb = torch.tensor(W[i:i + 4096], dtype=torch.float32, device=dev)
+            w1 = self.D1(self.E(xb))
+            w3 = self.D2(self.E(w1))
+            err = self.alpha * (xb - w1) ** 2 + self.beta * (xb - w3) ** 2
+            E[idx[i:i + 4096] + self.w - 1] = err.view(len(xb), self.w, self.d).mean(1).cpu().numpy()
+        E[: self.w - 1] = E[self.w - 1]
+        return E
+
+    def score(self, X):
+        return self._aggregate(self._errors(X))
+
+
 DETECTORS = ["pca", "iforest", "ocsvm", "hbos", "knn", "ae", "lstm_ae"]
+EXTRA_DETECTORS = ["lstm_fc", "usad"]  # added in the revision; not in the default grids
 
 
 def make(name: str, seed: int = 0, trim: float = 0.0, fast: bool = False):
@@ -226,4 +351,8 @@ def make(name: str, seed: int = 0, trim: float = 0.0, fast: bool = False):
         return DenseAE(seed=seed, trim=trim, epochs=10 if fast else 30)
     if name == "lstm_ae":
         return LSTMAE(seed=seed, trim=trim, epochs=5 if fast else 15)
-    raise ValueError(f"unknown detector {name}; choose from {DETECTORS}")
+    if name == "lstm_fc":
+        return LSTMForecaster(seed=seed, trim=trim, epochs=5 if fast else 15)
+    if name == "usad":
+        return USAD(seed=seed, trim=trim, epochs=10 if fast else 30)
+    raise ValueError(f"unknown detector {name}; choose from {DETECTORS + EXTRA_DETECTORS}")

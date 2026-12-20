@@ -15,11 +15,12 @@ p.add_argument("--downsample", type=int, default=10,
                help="average every k rows (1 s -> k s). 10 keeps runs laptop-friendly")
 p.add_argument("--drop", default="",
                help="comma-separated column names to leave out, e.g. P1_PP04SP,P2_AutoSD,P2_ManualSD")
+p.add_argument("--out", default="", help="save as data/processed/<out>.npz (a variant, e.g. swat_ait)")
 a = p.parse_args()
 
 drop = [c.strip() for c in a.drop.split(",") if c.strip()]
-path = data.prepare(a.dataset, a.downsample, drop=drop)
-d = data.load(a.dataset)
+path = data.prepare(a.dataset, a.downsample, drop=drop, out=a.out)
+d = data.load(a.out or a.dataset)
 from src.metrics import segments
 print(f"Saved {path}")
 print(f"  train {d['train'].shape}  val {d['val'].shape}  test {d['test'].shape}")

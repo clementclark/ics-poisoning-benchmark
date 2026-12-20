@@ -24,6 +24,7 @@ os.makedirs(F, exist_ok=True)
 ATTACKS = ["random", "similarity", "frog", "adaptive"]
 COLORS = {"random": "#257de0", "similarity": "#f47230", "frog": "#00b894", "adaptive": "#f2a600"}
 MARKERS = {"random": "o", "similarity": "s", "frog": "^", "adaptive": "D"}
+LBL = {"random": "random replay", "similarity": "similarity", "frog": "boiling frog", "adaptive": "heuristic", "none": "none"}
 NAMES = {"pca": "PCA", "ae": "Autoencoder", "lstm_ae": "LSTM autoencoder", "ocsvm": "One-class SVM", "knn": "kNN"}
 INK, GRID = "#333333", "#e6e6e6"
 plt.rcParams.update({"font.size": 9, "axes.edgecolor": "#999999", "axes.labelcolor": INK,
@@ -49,7 +50,7 @@ for ax, det in zip(axes, dets):
     ax.axhline(c.mean(), color="#777777", ls="--", lw=1.2, label="clean (mean, ±1 sd)")
     for atk in ATTACKS:
         m = pois[(pois.detector == det) & (pois.attack == atk)].groupby("budget")["recall_target"].mean()
-        ax.plot(m.index * 100, m.values, color=COLORS[atk], marker=MARKERS[atk], ms=4.5, lw=1.6, label=atk)
+        ax.plot(m.index * 100, m.values, color=COLORS[atk], marker=MARKERS[atk], ms=4.5, lw=1.6, label=LBL[atk])
     ax.set_title(NAMES[det], fontsize=9, color=INK)
     ax.set_xticks([1, 3, 5, 10])
     ax.grid(color=GRID, lw=0.6)
@@ -74,7 +75,7 @@ offs = dict(zip(ATTACKS, [-0.24, -0.08, 0.08, 0.24]))
 for atk in ATTACKS:
     g = pois[(pois.attack == atk) & np.isclose(pois.budget, a.budget)].groupby("detector")["recall_target"].mean()
     drop = (base[f1.index] - g[f1.index]) / base[f1.index] * 100
-    ax.scatter(drop.values, ys + offs[atk], color=COLORS[atk], marker=MARKERS[atk], s=30, label=atk,
+    ax.scatter(drop.values, ys + offs[atk], color=COLORS[atk], marker=MARKERS[atk], s=30, label=LBL[atk],
                edgecolor="white", linewidth=0.8, zorder=3)
 ax.set_yticks(ys)
 ax.set_yticklabels([f"{NAMES[d]} (F1 {f1[d]:.2f})" for d in f1.index])
@@ -105,7 +106,7 @@ if os.path.exists(dpath):
                        edgecolor="white", linewidth=0.8, zorder=3)
     from matplotlib.lines import Line2D
     hs = [Line2D([], [], marker="*", ls="", color="#333333", ms=10, label="clean, no defence")]
-    hs += [Line2D([], [], marker="o", ls="", color=ATK_C[k], ms=6, label=f"attack: {k}") for k in ATK_C]
+    hs += [Line2D([], [], marker="o", ls="", color=ATK_C[k], ms=6, label=f"attack: {LBL[k]}") for k in ATK_C]
     hs += [Line2D([], [], marker=DEF_M[k], ls="", color="#555555", ms=6, label=DEF_N[k]) for k in DEF_M]
     ax.legend(handles=hs, frameon=False, fontsize=7, loc="center left", bbox_to_anchor=(1.0, 0.5))
     ax.set_xlabel("False alarms per day")
